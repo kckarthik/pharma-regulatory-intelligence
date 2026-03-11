@@ -1,0 +1,227 @@
+version: '3.8'
+
+x-airflow-common: &airflow-common
+  build:
+    context: ./airflow
+    dockerfile: Dockerfile
+  env_file: .env
+  environment:
+    - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+    - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://app:changeme123@postgres:5432/pharma_intel
+    - AIRFLOW__CORE__LOAD_EXAMPLES=False
+    - AIRFLOW__CORE__PARALLELISM=2
+    - AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG=1
+    - MINIO_ENDPOINT=minio:9000
+    - MINIO_ROOT_USER=minioadmin
+    - MINIO_ROOT_PASSWORD=minioadmin123
+    - OLLAMA_HOST=ollama
+    - OLLAMA_PORT=11434
+    - OLLAMA_MODEL=qwen2.5:1.5b
+    - POSTGRES_HOST=postgres
+    - POSTGRES_DB=pharma_intel
+    - POSTGRES_USER=app
+    - POSTGRES_PASSWORD=changeme123
+    - OPENSEARCH_HOST=opensearch
+    - AIRFLOW__WEBSERVER__WORKERS=1
+    - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=False
+    - AIRFLOW__WEBSERVER__SECRET_KEY=pharma-intel-secret-key-2026
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - airflow_logs:/opt/airflow/logs
+  depends_on:
+    postgres:
+      condition: service_healthy
+    minio:
+      condition: service_started
+    opensearch:
+      condition: service_healthy
+
+services:
+
+  # ── Postgres (Warehouse + Airflow metadata) ──
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: pharma_intel
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: changeme123
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d pharma_intel"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── MinIO (Bronze layer storage) ──
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin123
+    volumes:
+      - miniodata:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    deploy:
+      resources:
+        limits:
+          memory: 300m
+
+  # ── MinIO bucket init ──
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      sleep 5;
+      mc alias set local http://minio:9000 minioadmin minioadmin123;
+      mc mb local/bronze --ignore-existing;
+      mc mb local/bronze/clinicaltrials --ignore-existing;
+      mc mb local/bronze/openfda --ignore-existing;
+      mc mb local/bronze/pubmed --ignore-existing;
+      echo 'Buckets created';
+      exit 0;
+      "
+
+  # ── Ollama (SLM inference) ──
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      - "11434:11434"
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:11434/api/tags || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ── Ollama model pull (one-time init) ──
+  ollama-init:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama_models:/root/.ollama
+    depends_on:
+      ollama:
+        condition: service_started
+    entrypoint: >
+      /bin/sh -c "
+      sleep 10;
+      ollama pull qwen2.5:1.5b;
+      echo 'Model pulled';
+      exit 0;
+      "
+    environment:
+      - OLLAMA_HOST=ollama
+
+  # ── OpenSearch (vector + keyword search) ──
+  opensearch:
+    image: opensearchproject/opensearch:2.11.0
+    environment:
+      - discovery.type=single-node
+      - DISABLE_SECURITY_PLUGIN=true
+      - OPENSEARCH_JAVA_OPTS=-Xms256m -Xmx256m
+    volumes:
+      - opensearchdata:/usr/share/opensearch/data
+    ports:
+      - "9200:9200"
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+
+  # ── Airflow Webserver ──
+  airflow-webserver:
+    <<: *airflow-common
+    command: >
+      bash -c "
+      airflow db migrate &&
+      airflow users create --username admin --password admin --firstname Admin --lastname User --role Admin --email admin@local.com || true &&
+      airflow webserver --port 8080
+      "
+    ports:
+      - "8080:8080"
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+
+  # ── Airflow Scheduler ──
+  airflow-scheduler:
+    <<: *airflow-common
+    command: >
+      bash -c "
+      airflow db migrate &&
+      airflow scheduler
+      "
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  # ── FastAPI Backend ──
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    environment:
+      - POSTGRES_HOST=postgres
+      - POSTGRES_DB=pharma_intel
+      - POSTGRES_USER=app
+      - POSTGRES_PASSWORD=changeme123
+      - OPENSEARCH_HOST=opensearch
+      - OLLAMA_HOST=ollama
+      - OLLAMA_PORT=11434
+      - OLLAMA_MODEL=qwen2.5:1.5b
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+
+  # ── React Frontend ──
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+
+volumes:
+  pgdata:
+  miniodata:
+  ollama_models:
+  opensearchdata:
+  airflow_logs:
