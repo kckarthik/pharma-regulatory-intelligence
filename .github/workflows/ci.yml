@@ -58,27 +58,33 @@ jobs:
             jinja2 \
             --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.8.1/constraints-3.11.txt"
 
+      - name: Initialise Airflow DB
+        env:
+          AIRFLOW__CORE__DAGS_FOLDER: ${{ github.workspace }}/airflow/dags
+          AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////tmp/airflow.db
+          AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+        run: airflow db migrate
+
       - name: Validate DAG files parse without errors
         env:
           AIRFLOW__CORE__DAGS_FOLDER: ${{ github.workspace }}/airflow/dags
           AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////tmp/airflow.db
           AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+          POSTGRES_HOST: localhost
+          OPENSEARCH_HOST: localhost
+          OLLAMA_HOST: localhost
         run: |
-          airflow db migrate --quiet
           for dag in airflow/dags/bronze_ingest.py airflow/dags/silver_transform.py airflow/dags/gold_enrich.py; do
             echo "Checking $dag..."
-            python -c "
+            python - <<PYEOF
           import sys, os
           sys.path.insert(0, 'airflow/dags')
-          os.environ.setdefault('POSTGRES_HOST', 'localhost')
-          os.environ.setdefault('OPENSEARCH_HOST', 'localhost')
-          os.environ.setdefault('OLLAMA_HOST', 'localhost')
-          # Stub heavy imports to avoid loading sentence-transformers at parse time
           from unittest.mock import MagicMock
           sys.modules['sentence_transformers'] = MagicMock()
-          import py_compile; py_compile.compile('$dag', doraise=True)
-          print('  ✅ $dag parses OK')
-          "
+          import py_compile
+          py_compile.compile('${dag}', doraise=True)
+          print('  ✅ ${dag} parses OK')
+          PYEOF
           done
 
   # ── Job 3: Frontend build ─────────────────────────────────────────────────
@@ -94,11 +100,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install
 
       - name: TypeScript type check
         run: npx tsc --noEmit
@@ -122,6 +126,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Create stub .env for config validation
+        run: |
+          cat > .env <<'EOF'
+          POSTGRES_HOST=localhost
+          POSTGRES_DB=pharma_intel
+          POSTGRES_USER=app
+          POSTGRES_PASSWORD=changeme123
+          OPENSEARCH_HOST=localhost
+          OLLAMA_HOST=localhost
+          MINIO_ROOT_USER=minioadmin
+          MINIO_ROOT_PASSWORD=minioadmin123
+          EOF
 
       - name: Validate docker-compose.yml syntax
         run: docker compose config --quiet && echo "✅ Compose config valid"

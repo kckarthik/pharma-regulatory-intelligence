@@ -218,7 +218,7 @@ def get_landscape(
             {where}
             ORDER BY relevance_score DESC
         """, params or None)
-    except Exception as e:
+    except Exception:
         return []
 
 
@@ -247,7 +247,7 @@ def get_briefs():
             ORDER BY generated_at DESC
             LIMIT 10
         """)
-    except Exception as e:
+    except Exception:
         return []
 
 
@@ -321,7 +321,7 @@ def search(req: SearchRequest):
             zip(ce_scores.tolist(), [doc for _, doc in ranked]),
             key=lambda x: x[0], reverse=True,
         )[:10]
-    except Exception as e:
+    except Exception:
         # fallback: use RRF top 10 without reranking
         reranked = [(0.0, doc) for _, doc in ranked[:10]]
 
