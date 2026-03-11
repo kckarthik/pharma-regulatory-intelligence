@@ -172,7 +172,7 @@ def get_alerts(
             ORDER BY pa.relevance_score DESC, pa.detected_date DESC
             LIMIT %s OFFSET %s
         """, priority + [limit, offset])
-    except Exception as e:
+    except Exception:
         return []
 
 

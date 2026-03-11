@@ -13,7 +13,8 @@ from airflow import DAG
 from airflow.operators.python import PythonOperator
 from airflow.operators.trigger_dagrun import TriggerDagRunOperator
 
-import sys, os
+import sys
+import os
 sys.path.insert(0, os.path.dirname(__file__))
 
 from utils.db import get_connection, fetch_all, fetch_one, execute
@@ -23,7 +24,6 @@ from utils.opensearch_client import create_indices, index_trials, index_faers, i
 
 import json
 import logging
-from datetime import datetime, timedelta
 
 logger = logging.getLogger(__name__)
 
